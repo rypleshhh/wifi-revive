@@ -9,11 +9,11 @@
 <body>
   <main class="shell">
     <header class="topbar">
-      <span class="brand">WIFI REVIVE <span class="brand-sep">//</span> TELEMETRY</span>
-      <span class="version-tag">v0.1.0</span>
+      <span class="brand">WIFI REVIVE <span class="brand-sep">//</span> TELEMETRY <span class="cursor" aria-hidden="true">█</span></span>
+      <span class="pulse-timer" id="pulseTimer">NEXT CHECK: --s</span>
     </header>
 
-    <section class="status-card" id="statusCard" data-tone="gray">
+    <section class="status-block" id="statusCard" data-tone="amber">
       <div class="status-top">
         <span class="status-dot" id="statusDot"></span>
         <div class="status-headings">
@@ -25,64 +25,77 @@
       <div class="status-meta hidden" id="statusMeta"></div>
     </section>
 
-    <section class="card">
-      <div class="grid">
-        <div class="field">
-          <span class="label">Сеть (SSID)</span>
-          <span class="value" id="valSsid">—</span>
+    <section class="section">
+      <div class="divider"><span>[ ТЕЛЕМЕТРИЯ ]</span></div>
+      <div class="metrics">
+        <div class="metric-row">
+          <span class="metric-key">SSID</span>
+          <span class="metric-dots" aria-hidden="true"></span>
+          <span class="metric-val truncate" id="valSsid">—</span>
         </div>
-        <div class="field">
-          <span class="label">Сигнал</span>
-          <span class="value" id="valSignal">—</span>
+        <div class="metric-row">
+          <span class="metric-key">СИГНАЛ</span>
+          <span class="metric-dots" aria-hidden="true"></span>
+          <span class="metric-val" id="valSignal">—</span>
         </div>
-        <div class="field">
-          <span class="label">IPv4</span>
-          <span class="value mono" id="valIpv4">—</span>
+        <div class="metric-row">
+          <span class="metric-key">IPV4</span>
+          <span class="metric-dots" aria-hidden="true"></span>
+          <span class="metric-val" id="valIpv4">—</span>
         </div>
-        <div class="field">
-          <span class="label">Шлюз</span>
-          <span class="value mono" id="valGateway">—</span>
+        <div class="metric-row">
+          <span class="metric-key">ШЛЮЗ</span>
+          <span class="metric-dots" aria-hidden="true"></span>
+          <span class="metric-val" id="valGateway">—</span>
         </div>
-        <div class="field">
-          <span class="label">Аренда DHCP</span>
-          <span class="value" id="valLease">—</span>
+        <div class="metric-row">
+          <span class="metric-key">АРЕНДА DHCP</span>
+          <span class="metric-dots" aria-hidden="true"></span>
+          <span class="metric-val" id="valLease">—</span>
         </div>
-        <div class="field">
-          <span class="label">Адаптер</span>
-          <span class="value truncate" id="valAdapter">—</span>
+        <div class="metric-row">
+          <span class="metric-key">АДАПТЕР</span>
+          <span class="metric-dots" aria-hidden="true"></span>
+          <span class="metric-val truncate" id="valAdapter">—</span>
         </div>
       </div>
     </section>
 
-    <section class="action-bar">
-      <select id="targetSelect" aria-label="Целевая сеть"></select>
-      <button type="button" class="btn-primary" id="fixBtn">Починить</button>
+    <section class="section">
+      <div class="divider"><span>[ УПРАВЛЕНИЕ ]</span></div>
+      <div class="action-bar">
+        <select id="targetSelect" aria-label="Целевая сеть"></select>
+        <button type="button" class="btn-primary" id="fixBtn">&gt; ПОЧИНИТЬ</button>
+      </div>
     </section>
 
-    <section class="card">
-      <h2 class="section-title">Настройки</h2>
+    <section class="section">
+      <div class="divider"><span>[ НАСТРОЙКИ ]</span></div>
       <div class="ssid-editor">
-        <label class="label" for="ssidsInput">Целевые SSID (через запятую)</label>
+        <label class="field-label" for="ssidsInput">ЦЕЛЕВЫЕ SSID (ЧЕРЕЗ ЗАПЯТУЮ)</label>
         <input type="text" id="ssidsInput" placeholder="HSE.Student">
         <div class="ssid-controls">
           <select id="profileSelect" aria-label="Сохранённые профили Wi-Fi">
             <option value="">Добавить профиль...</option>
           </select>
-          <button type="button" class="btn-secondary" id="saveSsidsBtn">Сохранить SSID</button>
+          <button type="button" class="btn-secondary" id="saveSsidsBtn">[ СОХРАНИТЬ ]</button>
         </div>
       </div>
 
       <div class="toggles">
         <label class="toggle">
           <input type="checkbox" id="chkAutoFix">
+          <span class="chk-box" aria-hidden="true"></span>
           <span>Авто-фикс при сбое</span>
         </label>
         <label class="toggle">
           <input type="checkbox" id="chkMinimizeToTray">
+          <span class="chk-box" aria-hidden="true"></span>
           <span>Сворачивать в трей при закрытии</span>
         </label>
         <label class="toggle">
           <input type="checkbox" id="chkAutoStart">
+          <span class="chk-box" aria-hidden="true"></span>
           <span>Запускать вместе с Windows</span>
         </label>
       </div>
@@ -90,13 +103,14 @@
       <div class="notice hidden" id="notice" role="status"></div>
     </section>
 
-    <section class="card logs-card">
-      <div class="logs-header">
-        <h2 class="section-title">События</h2>
-        <button type="button" class="btn-link" id="copyDiagBtn">Копировать диагностику</button>
+    <section class="section logs-section">
+      <div class="divider divider-action">
+        <span>[ ЛОГ ]</span>
+        <span class="divider-line" aria-hidden="true"></span>
+        <button type="button" class="btn-link" id="copyDiagBtn">[ КОПИРОВАТЬ ]</button>
       </div>
       <div class="logs-list" id="logsList">
-        <div class="log-empty">Пока нет событий</div>
+        <div class="log-empty">[--:--:--] Ожидание событий...</div>
       </div>
     </section>
   </main>
