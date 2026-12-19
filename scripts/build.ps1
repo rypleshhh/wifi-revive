@@ -10,9 +10,13 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 
 $origCgo = $env:CGO_ENABLED
+$goarch = (go env GOARCH).Trim()
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($goarch)) {
+    $goarch = "amd64"
+}
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("wifi-revive-build-" + [System.Guid]::NewGuid().ToString("N"))
 $icoPath = Join-Path $tmpDir "app.ico"
-$sysoPath = Join-Path $repoRoot "cmd\wifi-revive-gui\resource_windows_amd64.syso"
+$sysoPath = Join-Path $repoRoot "cmd\wifi-revive-gui\resource_windows_$goarch.syso"
 
 try {
     if (-not $SkipTests) {
@@ -24,7 +28,7 @@ try {
     }
 
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-    go run ./scripts/genicon -out $icoPath -size 128
+    go run ./scripts/genicon -out $icoPath
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $govi = Get-Command goversioninfo -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue
@@ -39,10 +43,13 @@ try {
 
     if ($govi) {
         $verJsonPath = Join-Path $tmpDir "versioninfo.json"
-        $verParts = $Version.Split(".")
-        $vMaj = if ($verParts.Length -ge 1) { [int]$verParts[0] } else { 0 }
-        $vMin = if ($verParts.Length -ge 2) { [int]$verParts[1] } else { 1 }
-        $vPat = if ($verParts.Length -ge 3) { [int]$verParts[2] } else { 0 }
+        if ($Version -notmatch '^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?') {
+            throw "Некорректный формат версии: $Version (ожидается, например, 0.1.0 или v0.1.0)"
+        }
+        $vMaj = [int]$Matches[1]
+        $vMin = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
+        $vPat = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+        $verClean = "$vMaj.$vMin.$vPat"
         $verJson = @{
             FixedFileInfo = @{
                 FileVersion    = @{ Major = $vMaj; Minor = $vMin; Patch = $vPat; Build = 0 }
@@ -55,7 +62,7 @@ try {
             }
             StringFileInfo = @{
                 FileDescription  = "WiFi Revive"
-                FileVersion      = "$Version.0"
+                FileVersion      = "$verClean.0"
                 InternalName     = "wifi-revive"
                 OriginalFilename = "wifi-revive.exe"
                 ProductName      = "WiFi Revive"
@@ -71,7 +78,13 @@ try {
         } | ConvertTo-Json -Depth 4
         [System.IO.File]::WriteAllText($verJsonPath, $verJson, [System.Text.UTF8Encoding]::new($false))
 
-        & $govi -64 -o $sysoPath $verJsonPath
+        $goviArgs = @()
+        switch ($goarch) {
+            "amd64" { $goviArgs += "-64" }
+            "arm64" { $goviArgs += "-arm" }
+        }
+        $goviArgs += @("-o", $sysoPath, $verJsonPath)
+        & $govi @goviArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } else {
         Write-Warning "goversioninfo не найден — сборка без встроенной иконки и метаданных версии"

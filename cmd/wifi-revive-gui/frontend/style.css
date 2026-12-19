@@ -351,7 +351,7 @@ button:disabled {
 .logs-list {
   flex: 1;
   overflow-y: auto;
-  max-height: 180px;
+  max-height: max(180px, calc(100vh - 510px));
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   font-size: 11px;
   display: flex;

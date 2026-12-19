@@ -36,6 +36,11 @@
   let savedProfiles = [];
   let isFixing = false;
   let noticeTimer = null;
+  let ssidsDirty = false;
+  let lastTargetOptionsKey = "";
+  let lastLogsKey = "";
+  let pendingSaves = 0;
+  let saveQueue = Promise.resolve();
 
   function showNotice(text, isError) {
     if (noticeTimer) {
@@ -91,6 +96,12 @@
       list.push("HSE.Student");
     }
 
+    const key = list.join("\u0000");
+    if (key === lastTargetOptionsKey) {
+      return;
+    }
+    lastTargetOptionsKey = key;
+
     els.targetSelect.textContent = "";
     for (const ssid of list) {
       const opt = document.createElement("option");
@@ -122,6 +133,14 @@
 
   function renderLogs(logs) {
     const items = Array.isArray(logs) ? logs : [];
+    const key = items
+      .map((e) => (e.time || "") + "\t" + (e.level || "") + "\t" + (e.message || ""))
+      .join("\n");
+    if (key === lastLogsKey && els.logsList.childElementCount > 0) {
+      return;
+    }
+    lastLogsKey = key;
+
     els.logsList.textContent = "";
     if (items.length === 0) {
       const empty = document.createElement("div");
@@ -194,27 +213,39 @@
     els.fixBtn.textContent = isFixing ? "Остановить" : "Починить";
     els.fixBtn.classList.toggle("is-stop", isFixing);
 
-    if (document.activeElement !== els.ssidsInput) {
+    if (!ssidsDirty) {
       els.ssidsInput.value = (cfg.target_ssids || []).join(", ");
     }
-    els.chkAutoFix.checked = Boolean(cfg.auto_fix);
-    els.chkMinimizeToTray.checked = Boolean(cfg.minimize_to_tray);
-    els.chkAutoStart.checked = Boolean(cfg.auto_start);
+    if (pendingSaves === 0) {
+      els.chkAutoFix.checked = Boolean(cfg.auto_fix);
+      els.chkMinimizeToTray.checked = Boolean(cfg.minimize_to_tray);
+      els.chkAutoStart.checked = Boolean(cfg.auto_start);
+    }
 
     rebuildTargetOptions(cfg.target_ssids);
     renderLogs(uiState.logs);
   }
 
-  async function saveConfigPatch(patch, revertFn, okText) {
-    const next = Object.assign({}, currentConfig, patch);
-    try {
-      const saved = await appAPI.SaveConfig(next);
-      currentConfig = saved;
-      if (okText) showNotice(okText, false);
-    } catch (err) {
-      if (revertFn) revertFn();
-      showNotice("Ошибка сохранения: " + err, true);
-    }
+  function saveConfigPatch(patch, revertFn, okText) {
+    pendingSaves += 1;
+    const run = async () => {
+      const next = Object.assign({}, currentConfig, patch);
+      try {
+        const saved = await appAPI.SaveConfig(next);
+        currentConfig = saved;
+        if (okText) showNotice(okText, false);
+        return true;
+      } catch (err) {
+        if (revertFn) revertFn();
+        showNotice("Ошибка сохранения: " + err, true);
+        return false;
+      } finally {
+        pendingSaves -= 1;
+      }
+    };
+    const result = saveQueue.then(run, run);
+    saveQueue = result.then(() => undefined, () => undefined);
+    return result;
   }
 
   async function waitForWails(timeoutMs) {
@@ -235,7 +266,7 @@
   }
 
   async function init() {
-    appAPI = await waitForWails(2000);
+    appAPI = await waitForWails(5000);
     if (!appAPI) {
       showNotice("Wails runtime не найден", true);
       return;
@@ -258,6 +289,10 @@
       }
     });
 
+    els.ssidsInput.addEventListener("input", () => {
+      ssidsDirty = true;
+    });
+
     els.profileSelect.addEventListener("change", () => {
       const selected = els.profileSelect.value;
       if (!selected) return;
@@ -265,6 +300,7 @@
       if (!list.includes(selected)) {
         list.push(selected);
         els.ssidsInput.value = list.join(", ");
+        ssidsDirty = true;
       }
       els.profileSelect.value = "";
     });
@@ -275,9 +311,12 @@
         showNotice("Укажи хотя бы один SSID", true);
         return;
       }
-      await saveConfigPatch({ target_ssids: list }, null, "Список SSID сохранён");
-      els.ssidsInput.value = (currentConfig.target_ssids || []).join(", ");
-      rebuildTargetOptions(currentConfig.target_ssids);
+      const ok = await saveConfigPatch({ target_ssids: list }, null, "Список SSID сохранён");
+      if (ok) {
+        ssidsDirty = false;
+        els.ssidsInput.value = (currentConfig.target_ssids || []).join(", ");
+        rebuildTargetOptions(currentConfig.target_ssids);
+      }
     });
 
     els.chkAutoFix.addEventListener("change", () => {

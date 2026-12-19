@@ -4,8 +4,10 @@ package windows
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image/png"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -134,6 +136,70 @@ func decodeZUTF16(in []uint16) string {
 	return string(utf16.Decode(in))
 }
 
+func TestEncodeMultiICOFromPNGs(t *testing.T) {
+	sizes := []int{16, 32, 48, 256}
+	images := make([]ICOImage, 0, len(sizes))
+	for _, sz := range sizes {
+		data, err := RenderTrayIconPNG(TrayIconGreen, sz)
+		if err != nil {
+			t.Fatalf("RenderTrayIconPNG(%d): %v", sz, err)
+		}
+		images = append(images, ICOImage{Size: sz, PNG: data})
+	}
+
+	ico, err := EncodeMultiICOFromPNGs(images)
+	if err != nil {
+		t.Fatalf("EncodeMultiICOFromPNGs: %v", err)
+	}
+	if reserved := binary.LittleEndian.Uint16(ico[0:2]); reserved != 0 {
+		t.Fatalf("reserved = %d, want 0", reserved)
+	}
+	if typ := binary.LittleEndian.Uint16(ico[2:4]); typ != 1 {
+		t.Fatalf("type = %d, want 1", typ)
+	}
+	if count := binary.LittleEndian.Uint16(ico[4:6]); count != uint16(len(sizes)) {
+		t.Fatalf("count = %d, want %d", count, len(sizes))
+	}
+
+	wantOffset := uint32(6 + 16*len(sizes))
+	for i, img := range images {
+		entry := ico[6+16*i : 6+16*(i+1)]
+		wantDim := byte(img.Size)
+		if img.Size == 256 {
+			wantDim = 0
+		}
+		if entry[0] != wantDim || entry[1] != wantDim {
+			t.Fatalf("entry %d dims = (%d,%d), want (%d,%d)", i, entry[0], entry[1], wantDim, wantDim)
+		}
+		gotLen := binary.LittleEndian.Uint32(entry[8:12])
+		gotOff := binary.LittleEndian.Uint32(entry[12:16])
+		if gotLen != uint32(len(img.PNG)) || gotOff != wantOffset {
+			t.Fatalf("entry %d len/off = (%d,%d), want (%d,%d)", i, gotLen, gotOff, len(img.PNG), wantOffset)
+		}
+		if !bytes.Equal(ico[gotOff:gotOff+gotLen], img.PNG) {
+			t.Fatalf("entry %d payload mismatch", i)
+		}
+		wantOffset += gotLen
+	}
+
+	invalidCases := []struct {
+		name string
+		in   []ICOImage
+	}{
+		{name: "empty slice", in: nil},
+		{name: "size zero", in: []ICOImage{{Size: 0, PNG: []byte{1}}}},
+		{name: "size too big", in: []ICOImage{{Size: 257, PNG: []byte{1}}}},
+		{name: "empty png", in: []ICOImage{{Size: 32, PNG: nil}}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := EncodeMultiICOFromPNGs(tc.in); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
 func TestTrayLifecycle(t *testing.T) {
 	tray := NewTray(TrayCallbacks{})
 	if err := tray.Start(); err != nil {
@@ -163,5 +229,61 @@ func TestTrayLifecycle(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Stop() timed out")
+	}
+}
+
+func TestTrayConcurrentStartStop(t *testing.T) {
+	tray := NewTray(TrayCallbacks{})
+	if err := tray.Start(); err != nil {
+		t.Fatalf("first Start(): %v", err)
+	}
+	if err := tray.Start(); err != nil {
+		t.Fatalf("idempotent second Start(): %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		var wg sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				tray.Stop()
+			}()
+		}
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("concurrent Stop() timed out")
+	}
+
+	// Повторный Start и одновременный Stop не должны приводить к deadlock/race.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = tray.Start()
+	}()
+	go func() {
+		defer wg.Done()
+		time.Sleep(10 * time.Millisecond)
+		tray.Stop()
+	}()
+
+	raceDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		tray.Stop()
+		close(raceDone)
+	}()
+
+	select {
+	case <-raceDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent Start()/Stop() timed out")
 	}
 }

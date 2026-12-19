@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/rypleshhh/wifi-revive/internal/core"
+	winplatform "github.com/rypleshhh/wifi-revive/internal/platform/windows"
 )
 
 type fakeAutoStart struct {
@@ -98,7 +100,9 @@ func TestBeforeCloseBehavior(t *testing.T) {
 		app := NewApp(nil, eng, nil, "")
 		hidden := 0
 		app.hideWindow = func(context.Context) { hidden++ }
-		app.trayActive.Store(trayActive)
+		if trayActive {
+			app.tray.Store(winplatform.NewTray(winplatform.TrayCallbacks{}))
+		}
 		app.quitting.Store(quitting)
 		return app, &hidden
 	}
@@ -168,5 +172,86 @@ func TestSaveConfigAppliesAutoStartAndPersists(t *testing.T) {
 	}
 	if eng.Config().AutoFix != false || eng.Config().AutoStart != true {
 		t.Fatalf("engine config mutated on failed SaveConfig: %+v", eng.Config())
+	}
+
+	// Сохранение без изменения AutoStart не должно обращаться к реестру.
+	callsBefore := len(as.calls)
+	noAutoStartChange := saved
+	noAutoStartChange.AutoFix = true
+	saved2, err := app.SaveConfig(noAutoStartChange)
+	if err != nil {
+		t.Fatalf("SaveConfig without AutoStart change failed: %v", err)
+	}
+	if len(as.calls) != callsBefore {
+		t.Fatalf("autoStart.SetEnabled called unexpectedly: got %d calls, want %d", len(as.calls), callsBefore)
+	}
+	if !saved2.AutoFix || eng.Config().AutoFix != true {
+		t.Fatalf("expected AutoFix=true, got saved=%+v engine=%+v", saved2, eng.Config())
+	}
+}
+
+func TestSaveConfigRollsBackAutoStartOnSaveError(t *testing.T) {
+	blockerFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockerFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker file: %v", err)
+	}
+	badCfgPath := filepath.Join(blockerFile, "config.json")
+
+	eng := core.NewEngine(nil, core.DefaultConfig())
+	as := &fakeAutoStart{enabled: false}
+	app := NewApp(nil, eng, as, badCfgPath)
+
+	next := eng.Config()
+	next.AutoStart = true
+	if _, err := app.SaveConfig(next); err == nil {
+		t.Fatal("expected error when core.SaveConfig fails")
+	}
+	if !reflect.DeepEqual(as.calls, []bool{true, false}) {
+		t.Fatalf("expected rollback calls [true false], got %v", as.calls)
+	}
+	if as.enabled {
+		t.Fatal("expected autoStart to be rolled back to false")
+	}
+	if eng.Config().AutoStart {
+		t.Fatal("expected engine config AutoStart to remain false")
+	}
+}
+
+func TestIsPathInDirAndSyncAutoStart(t *testing.T) {
+	if !isPathInDir(`C:\Users\Test\AppData\Local\Temp\go-build123\exe.exe`, `c:\users\test\appdata\local\temp`) {
+		t.Fatal("expected path inside temp dir to match case-insensitively")
+	}
+	if isPathInDir(`C:\Users\Test\AppData\Local\Temp2\exe.exe`, `C:\Users\Test\AppData\Local\Temp`) {
+		t.Fatal("expected sibling prefix dir not to match")
+	}
+	if isPathInDir(`C:\Portable\wifi-revive.exe`, `C:\Users\Test\AppData\Local\Temp`) {
+		t.Fatal("expected portable path not to match temp dir")
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := core.DefaultConfig()
+	cfg.AutoStart = true
+	if err := core.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveConfig seed: %v", err)
+	}
+
+	eng := core.NewEngine(nil, cfg)
+	// В реестре автозапуск выключен (например, пользователь отключил в Диспетчере задач).
+	as := &fakeAutoStart{enabled: false}
+	app := NewApp(nil, eng, as, cfgPath)
+	app.syncAutoStart()
+
+	if len(as.calls) != 0 {
+		t.Fatalf("expected no SetEnabled calls when disabled in registry, got %v", as.calls)
+	}
+	if eng.Config().AutoStart {
+		t.Fatal("expected engine AutoStart to be reconciled to false")
+	}
+	reloaded, err := core.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig after sync: %v", err)
+	}
+	if reloaded.AutoStart {
+		t.Fatal("expected persisted config AutoStart to be reconciled to false")
 	}
 }

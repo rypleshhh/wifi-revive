@@ -192,6 +192,54 @@ func EncodeICOFromPNG(pngData []byte, size int) []byte {
 	return ico
 }
 
+type ICOImage struct {
+	Size int
+	PNG  []byte
+}
+
+func EncodeMultiICOFromPNGs(images []ICOImage) ([]byte, error) {
+	if len(images) == 0 {
+		return nil, fmt.Errorf("пустой список изображений для ICO")
+	}
+	headerSize := 6 + 16*len(images)
+	totalSize := headerSize
+	for _, img := range images {
+		if img.Size < 1 || img.Size > 256 {
+			return nil, fmt.Errorf("недопустимый размер иконки: %d (ожидается 1..256)", img.Size)
+		}
+		if len(img.PNG) == 0 {
+			return nil, fmt.Errorf("пустые данные PNG для размера %d", img.Size)
+		}
+		totalSize += len(img.PNG)
+	}
+
+	ico := make([]byte, totalSize)
+	// ICONDIR: reserved=0, type=1 (ICO), count=len(images).
+	binary.LittleEndian.PutUint16(ico[0:2], 0)
+	binary.LittleEndian.PutUint16(ico[2:4], 1)
+	binary.LittleEndian.PutUint16(ico[4:6], uint16(len(images)))
+
+	offset := headerSize
+	for i, img := range images {
+		var dim byte
+		if img.Size < 256 {
+			dim = byte(img.Size)
+		}
+		entry := ico[6+16*i : 6+16*(i+1)]
+		entry[0] = dim
+		entry[1] = dim
+		entry[2] = 0
+		entry[3] = 0
+		binary.LittleEndian.PutUint16(entry[4:6], 1)
+		binary.LittleEndian.PutUint16(entry[6:8], 32)
+		binary.LittleEndian.PutUint32(entry[8:12], uint32(len(img.PNG)))
+		binary.LittleEndian.PutUint32(entry[12:16], uint32(offset))
+		copy(ico[offset:], img.PNG)
+		offset += len(img.PNG)
+	}
+	return ico, nil
+}
+
 func createHICONFromPNG(pngData []byte) (windows.Handle, error) {
 	if len(pngData) == 0 {
 		return 0, fmt.Errorf("пустые данные иконки PNG")

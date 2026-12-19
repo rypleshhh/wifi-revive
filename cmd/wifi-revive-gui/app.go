@@ -5,6 +5,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -55,18 +58,20 @@ type UILogEntry struct {
 }
 
 type App struct {
-	driver     core.Driver
-	engine     *core.Engine
-	autoStart  autoStarter
-	cfgPath    string
-	tray       *winplatform.Tray
-	ctxMu      sync.RWMutex
-	ctx        context.Context
-	cfgMu      sync.Mutex
-	quitting   atomic.Bool
-	trayActive atomic.Bool
-	hideWindow func(context.Context)
-	emitStatus func(context.Context, UIState)
+	driver           core.Driver
+	engine           *core.Engine
+	autoStart        autoStarter
+	cfgPath          string
+	tray             atomic.Pointer[winplatform.Tray]
+	ctxMu            sync.RWMutex
+	ctx              context.Context
+	cfgMu            sync.Mutex
+	showMu           sync.Mutex
+	startedMinimized bool
+	quitting         atomic.Bool
+	hideWindow       func(context.Context)
+	showWindowFn     func(context.Context)
+	emitStatus       func(context.Context, UIState)
 }
 
 func (a *App) appCtx() context.Context {
@@ -93,6 +98,12 @@ func NewApp(driver core.Driver, engine *core.Engine, autoStart autoStarter, cfgP
 		hideWindow: func(ctx context.Context) {
 			wailsruntime.WindowHide(ctx)
 		},
+		showWindowFn: func(ctx context.Context) {
+			wailsruntime.WindowShow(ctx)
+			wailsruntime.WindowUnminimise(ctx)
+			wailsruntime.WindowSetAlwaysOnTop(ctx, true)
+			wailsruntime.WindowSetAlwaysOnTop(ctx, false)
+		},
 		emitStatus: func(ctx context.Context, payload UIState) {
 			wailsruntime.EventsEmit(ctx, "wifi:status", payload)
 		},
@@ -104,10 +115,7 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.ctxMu.Unlock()
 
-	if a.autoStart != nil && a.engine.Config().AutoStart {
-		// Обновляем путь в реестре при переносе portable .exe.
-		_ = a.autoStart.SetEnabled(true)
-	}
+	a.syncAutoStart()
 
 	a.engine.SetOnChange(a.handleEngineChange)
 
@@ -119,16 +127,67 @@ func (a *App) startup(ctx context.Context) {
 		OnQuit:          a.requestQuit,
 	})
 	if err := tray.Start(); err == nil {
-		a.tray = tray
-		a.trayActive.Store(true)
+		a.tray.Store(tray)
 		a.updateTray(a.engine.Status(), a.engine.Config())
+	} else if a.startedMinimized {
+		// Не оставляем процесс невидимым при автозапуске, если трей недоступен.
+		a.showWindow()
 	}
 
 	a.engine.Start(ctx)
 }
 
+func (a *App) syncAutoStart() {
+	if a.autoStart == nil {
+		return
+	}
+	enabled, err := a.autoStart.Enabled()
+	if err != nil {
+		return
+	}
+
+	a.cfgMu.Lock()
+	defer a.cfgMu.Unlock()
+
+	if enabled {
+		// Обновляем путь в реестре при переносе portable .exe (не для временных go run сборок).
+		if exe, exeErr := os.Executable(); exeErr == nil && !isTempExecutable(exe) {
+			_ = a.autoStart.SetEnabled(true)
+		}
+	}
+
+	cfg := a.engine.Config()
+	if cfg.AutoStart != enabled {
+		cfg.AutoStart = enabled
+		a.engine.UpdateConfig(cfg)
+		if a.cfgPath != "" {
+			_ = core.SaveConfig(a.cfgPath, cfg)
+		}
+	}
+}
+
+func isTempExecutable(exe string) bool {
+	return isPathInDir(exe, os.TempDir())
+}
+
+func isPathInDir(path, dir string) bool {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(dir) == "" {
+		return false
+	}
+	cleanPath := strings.ToLower(filepath.Clean(path))
+	cleanDir := strings.ToLower(filepath.Clean(dir))
+	if cleanPath == cleanDir {
+		return true
+	}
+	sep := string(os.PathSeparator)
+	if !strings.HasSuffix(cleanDir, sep) {
+		cleanDir += sep
+	}
+	return strings.HasPrefix(cleanPath, cleanDir)
+}
+
 func (a *App) beforeClose(ctx context.Context) bool {
-	if !a.quitting.Load() && a.trayActive.Load() && a.engine.Config().MinimizeToTray {
+	if !a.quitting.Load() && a.tray.Load() != nil && a.engine.Config().MinimizeToTray {
 		if a.hideWindow != nil {
 			a.hideWindow(ctx)
 		}
@@ -139,10 +198,11 @@ func (a *App) beforeClose(ctx context.Context) bool {
 
 func (a *App) shutdown(_ context.Context) {
 	a.quitting.Store(true)
+	a.engine.SetOnChange(nil)
 
 	// Сначала снимаем иконку трея, чтобы она исчезла сразу при выходе.
-	if a.tray != nil {
-		a.tray.Stop()
+	if t := a.tray.Swap(nil); t != nil {
+		t.Stop()
 	}
 
 	done := make(chan struct{})
@@ -161,14 +221,14 @@ func (a *App) onSecondInstance(_ options.SecondInstanceData) {
 }
 
 func (a *App) showWindow() {
+	a.showMu.Lock()
+	defer a.showMu.Unlock()
+
 	ctx := a.appCtx()
-	if ctx == nil {
+	if ctx == nil || a.showWindowFn == nil {
 		return
 	}
-	wailsruntime.WindowShow(ctx)
-	wailsruntime.WindowUnminimise(ctx)
-	wailsruntime.WindowSetAlwaysOnTop(ctx, true)
-	wailsruntime.WindowSetAlwaysOnTop(ctx, false)
+	a.showWindowFn(ctx)
 }
 
 func (a *App) requestQuit() {
@@ -195,7 +255,7 @@ func (a *App) toggleAutoFix() {
 	a.engine.UpdateConfig(cfg)
 	a.cfgMu.Unlock()
 
-	a.updateTray(a.engine.Status(), cfg)
+	a.updateTray(a.engine.Status(), a.engine.Config())
 	a.emitCurrent(a.GetState())
 }
 
@@ -210,10 +270,11 @@ func (a *App) handleEngineChange(st core.Status) {
 }
 
 func (a *App) updateTray(st core.Status, cfg core.Config) {
-	if a.tray == nil || !a.trayActive.Load() {
+	t := a.tray.Load()
+	if t == nil {
 		return
 	}
-	a.tray.Update(winplatform.TrayState{
+	t.Update(winplatform.TrayState{
 		State:   st.State,
 		Tooltip: trayTooltip(st),
 		Fixing:  isFixingState(st.State),
@@ -251,24 +312,27 @@ func (a *App) SaveConfig(cfg core.Config) (core.Config, error) {
 	clean := cfg.Sanitize()
 
 	a.cfgMu.Lock()
-	if a.autoStart != nil {
+	prev := a.engine.Config()
+	autoStartChanged := a.autoStart != nil && clean.AutoStart != prev.AutoStart
+	if autoStartChanged {
 		if err := a.autoStart.SetEnabled(clean.AutoStart); err != nil {
-			cur := a.engine.Config()
 			a.cfgMu.Unlock()
-			return cur, fmt.Errorf("настройка автозапуска: %w", err)
+			return prev, fmt.Errorf("настройка автозапуска: %w", err)
 		}
 	}
 	if a.cfgPath != "" {
 		if err := core.SaveConfig(a.cfgPath, clean); err != nil {
-			cur := a.engine.Config()
+			if autoStartChanged {
+				_ = a.autoStart.SetEnabled(prev.AutoStart)
+			}
 			a.cfgMu.Unlock()
-			return cur, err
+			return prev, err
 		}
 	}
 	a.engine.UpdateConfig(clean)
 	a.cfgMu.Unlock()
 
-	a.updateTray(a.engine.Status(), clean)
+	a.updateTray(a.engine.Status(), a.engine.Config())
 	a.emitCurrent(a.GetState())
 	return clean, nil
 }

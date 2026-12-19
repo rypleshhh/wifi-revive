@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"unsafe"
 
 	"github.com/rypleshhh/wifi-revive/internal/core"
 	winplatform "github.com/rypleshhh/wifi-revive/internal/platform/windows"
@@ -16,7 +18,23 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	windowsopts "github.com/wailsapp/wails/v2/pkg/options/windows"
+	"golang.org/x/sys/windows"
 )
+
+var procMessageBoxW = windows.NewLazySystemDLL("user32.dll").NewProc("MessageBoxW")
+
+func showFatalError(title, msg string) {
+	fmt.Fprintf(os.Stderr, "%s: %s\n", title, msg)
+	tPtr, err1 := windows.UTF16PtrFromString(title)
+	mPtr, err2 := windows.UTF16PtrFromString(msg)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	const mbOKIconError = 0x00000010
+	_, _, _ = procMessageBoxW.Call(0, uintptr(unsafe.Pointer(mPtr)), uintptr(unsafe.Pointer(tPtr)), mbOKIconError)
+	runtime.KeepAlive(tPtr)
+	runtime.KeepAlive(mPtr)
+}
 
 //go:embed all:frontend
 var embeddedAssets embed.FS
@@ -41,12 +59,13 @@ func main() {
 
 	driver, err := winplatform.NewDriver()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Ошибка инициализации драйвера: %v\n", err)
+		showFatalError("WiFi Revive", fmt.Sprintf("Ошибка инициализации драйвера: %v", err))
 		os.Exit(1)
 	}
 
 	engine := core.NewEngine(driver, cfg)
 	app := NewApp(driver, engine, winplatform.NewAutoStart(), cfgPath)
+	app.startedMinimized = *minimized
 
 	webViewDataDir := ""
 	if cacheDir, err := os.UserCacheDir(); err == nil {
@@ -58,7 +77,7 @@ func main() {
 
 	assets, err := fs.Sub(embeddedAssets, "frontend")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Ошибка загрузки ресурсов интерфейса: %v\n", err)
+		showFatalError("WiFi Revive", fmt.Sprintf("Ошибка загрузки ресурсов интерфейса: %v", err))
 		os.Exit(1)
 	}
 
@@ -88,7 +107,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Ошибка запуска GUI: %v\n", err)
+		showFatalError("WiFi Revive", fmt.Sprintf("Ошибка запуска GUI: %v", err))
 		os.Exit(1)
 	}
 }

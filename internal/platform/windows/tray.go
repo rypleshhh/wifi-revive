@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -28,11 +29,10 @@ const (
 
 	wmNull          = 0x0000
 	wmDestroy       = 0x0002
-	wmContextMenu   = 0x007B
-	wmLButtonUp     = 0x0202
-	wmLButtonDblClk = 0x0203
-	wmRButtonUp     = 0x0205
-	wmApp           = 0x8000
+	wmContextMenu = 0x007B
+	wmLButtonUp   = 0x0202
+	wmRButtonUp   = 0x0205
+	wmApp         = 0x8000
 
 	wmTrayCallback = wmApp + 1
 	wmTrayUpdate   = wmApp + 2
@@ -155,6 +155,7 @@ type Tray struct {
 	icons            map[TrayIconKind]windows.Handle
 	wmTaskbarCreated uint32
 	iconAdded        bool
+	hwndDestroyed    bool
 }
 
 var (
@@ -198,6 +199,7 @@ func (t *Tray) Start() error {
 		<-done
 		t.mu.Lock()
 		t.started = false
+		t.stopping = false
 		t.hwnd = 0
 		t.done = nil
 		t.mu.Unlock()
@@ -251,10 +253,19 @@ func (t *Tray) currentState() TrayState {
 	return t.state
 }
 
+func (t *Tray) isStopping() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.stopping
+}
+
 func (t *Tray) runLoop(readyCh chan<- error, done chan<- struct{}) {
 	defer close(done)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	t.iconAdded = false
+	t.hwndDestroyed = false
 
 	icons := make(map[TrayIconKind]windows.Handle, 4)
 	defer func() {
@@ -311,6 +322,7 @@ func (t *Tray) runLoop(readyCh chan<- error, done chan<- struct{}) {
 	}
 	defer func() {
 		_, _, _ = procUnregisterClass.Call(uintptr(unsafe.Pointer(className)), uintptr(hInst))
+		runtime.KeepAlive(className)
 	}()
 
 	tbName, _ := windows.UTF16PtrFromString("TaskbarCreated")
@@ -346,14 +358,36 @@ func (t *Tray) runLoop(readyCh chan<- error, done chan<- struct{}) {
 		delete(trayByWnd, hwnd)
 		trayMapMu.Unlock()
 	}()
+	defer func() {
+		if !t.hwndDestroyed {
+			_, _, _ = procDestroyWindow.Call(uintptr(hwnd))
+		}
+	}()
 
 	t.mu.Lock()
+	if t.stopping {
+		t.mu.Unlock()
+		readyCh <- fmt.Errorf("трей остановлен во время запуска")
+		return
+	}
 	t.hwnd = hwnd
 	t.mu.Unlock()
 
-	if err := t.notifyIcon(hwnd, nimAdd, t.currentState()); err != nil {
-		_, _, _ = procDestroyWindow.Call(uintptr(hwnd))
-		readyCh <- err
+	var addErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if t.isStopping() {
+			addErr = fmt.Errorf("трей остановлен во время запуска")
+			break
+		}
+		if addErr = t.notifyIcon(hwnd, nimAdd, t.currentState()); addErr == nil {
+			break
+		}
+		if attempt < 2 {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	if addErr != nil {
+		readyCh <- addErr
 		return
 	}
 	t.iconAdded = true
@@ -390,7 +424,7 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 	switch msg {
 	case wmTrayCallback:
 		switch uint32(lParam) {
-		case wmLButtonUp, wmLButtonDblClk:
+		case wmLButtonUp:
 			dispatchAsync(t.cb.OnShow)
 		case wmRButtonUp, wmContextMenu:
 			t.showMenu(hwnd)
@@ -410,6 +444,7 @@ func trayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintpt
 		return 0
 
 	case wmDestroy:
+		t.hwndDestroyed = true
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	}
