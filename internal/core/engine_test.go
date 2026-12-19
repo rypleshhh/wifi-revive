@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -181,6 +182,41 @@ func TestEngineRunFixScenarios(t *testing.T) {
 		}
 		if calls := drv.Calls(); len(calls) < 3 || calls[0] != "connect" || calls[1] != "disconnect" || calls[2] != "connect" {
 			t.Fatalf("unexpected calls: %v", calls)
+		}
+	})
+
+	t.Run("stop during link wait does not disconnect the current network", func(t *testing.T) {
+		drv := newFakeDriver()
+		eng := newTestEngine(drv, newFakeClock())
+		drv.onConnect = func(d *fakeDriver, _ string) error {
+			// Пока движок ждёт HSE.Student, Windows уже подключилась к другой сети.
+			d.snap = healthySnap()
+			d.snap.SSID = "Home"
+			return nil
+		}
+		waiting := make(chan struct{})
+		eng.sleep = func(ctx context.Context, _ time.Duration) error {
+			close(waiting)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		if err := eng.TriggerManualFix("HSE.Student"); err != nil {
+			t.Fatal(err)
+		}
+		defer eng.Stop()
+		select {
+		case <-waiting:
+		case <-time.After(2 * time.Second):
+			t.Fatal("did not enter link wait")
+		}
+		eng.StopFix()
+		if calls := drv.Calls(); len(calls) != 1 || calls[0] != "connect" {
+			t.Errorf("unexpected calls on cancellation: %v", calls)
+		}
+		for _, entry := range eng.Logs() {
+			if strings.Contains(entry.Message, "таймаут 802.1X") {
+				t.Errorf("cancellation reported as timeout: %s", entry.Message)
+			}
 		}
 	})
 
