@@ -2,6 +2,7 @@
   "use strict";
 
   const els = {
+    pulseTimer: document.getElementById("pulseTimer"),
     statusCard: document.getElementById("statusCard"),
     statusLabel: document.getElementById("statusLabel"),
     statusMessage: document.getElementById("statusMessage"),
@@ -41,6 +42,9 @@
   let lastLogsKey = "";
   let pendingSaves = 0;
   let saveQueue = Promise.resolve();
+  let lastPollAt = 0;
+  let pollIntervalSec = 2;
+  let currentStateName = "";
 
   function showNotice(text, isError) {
     if (noticeTimer) {
@@ -57,16 +61,27 @@
 
   function stateTone(state) {
     if (state === "healthy") return "green";
-    if (
-      state === "vpn_warning" ||
-      state === "connecting" ||
-      state === "fixing" ||
-      state === "waiting_slot"
-    ) {
-      return "yellow";
-    }
     if (state === "unhealthy") return "red";
-    return "gray";
+    return "amber";
+  }
+
+  function isPulsingState(state) {
+    return state === "connecting" || state === "fixing" || state === "waiting_slot";
+  }
+
+  function updatePulseTimer() {
+    if (!els.pulseTimer) return;
+    if (currentStateName === "fixing") {
+      els.pulseTimer.textContent = "STATUS: FIXING...";
+      return;
+    }
+    if (!lastPollAt) {
+      els.pulseTimer.textContent = "NEXT CHECK: --s";
+      return;
+    }
+    const remMs = lastPollAt + pollIntervalSec * 1000 - Date.now();
+    const remSec = Math.max(0, Math.ceil(remMs / 1000));
+    els.pulseTimer.textContent = "NEXT CHECK: " + String(remSec).padStart(2, "0") + "s";
   }
 
   function parseSSIDs(raw) {
@@ -145,7 +160,7 @@
     if (items.length === 0) {
       const empty = document.createElement("div");
       empty.className = "log-empty";
-      empty.textContent = "Пока нет событий";
+      empty.textContent = "[--:--:--] Ожидание событий...";
       els.logsList.appendChild(empty);
       return;
     }
@@ -156,12 +171,12 @@
 
       const tm = document.createElement("span");
       tm.className = "log-time";
-      tm.textContent = entry.time || "";
+      tm.textContent = entry.time ? "[" + entry.time + "]" : "[--:--:--]";
 
       const lv = document.createElement("span");
       lv.className = "log-level";
       lv.dataset.level = entry.level || "info";
-      lv.textContent = entry.level || "info";
+      lv.textContent = (entry.level || "info").toUpperCase();
 
       const msg = document.createElement("span");
       msg.className = "log-msg";
@@ -178,7 +193,13 @@
     const cfg = uiState.config || currentConfig;
     currentConfig = cfg;
 
+    currentStateName = st.state || "";
+    pollIntervalSec = currentStateName === "waiting_slot" ? 10 : 2;
+    lastPollAt = Date.now();
+    updatePulseTimer();
+
     els.statusCard.dataset.tone = stateTone(st.state);
+    els.statusCard.classList.toggle("is-pulsing", isPulsingState(st.state));
     els.statusLabel.textContent = st.state_label || "—";
     els.statusMessage.textContent = st.message || "";
 
@@ -210,7 +231,7 @@
     els.valAdapter.textContent = st.adapter_name || "—";
 
     isFixing = Boolean(st.fixing);
-    els.fixBtn.textContent = isFixing ? "Остановить" : "Починить";
+    els.fixBtn.textContent = isFixing ? "[ ОСТАНОВИТЬ ]" : "> ПОЧИНИТЬ";
     els.fixBtn.classList.toggle("is-stop", isFixing);
 
     if (!ssidsDirty) {
@@ -273,6 +294,7 @@
     }
 
     window.runtime.EventsOn("wifi:status", renderState);
+    setInterval(updatePulseTimer, 250);
 
     els.fixBtn.addEventListener("click", async () => {
       els.fixBtn.disabled = true;
