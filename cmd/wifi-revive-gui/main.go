@@ -85,9 +85,10 @@ func main() {
 		Title:       "WiFi Revive",
 		Width:       440,
 		Height:      660,
-		MinWidth:    380,
-		MinHeight:   540,
-		StartHidden: *minimized,
+		MinWidth:         380,
+		MinHeight:        540,
+		StartHidden:      *minimized,
+		BackgroundColour: &options.RGBA{R: 9, G: 11, B: 14, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
@@ -103,7 +104,7 @@ func main() {
 		},
 		Windows: &windowsopts.Options{
 			WebviewUserDataPath: webViewDataDir,
-			Theme:               windowsopts.SystemDefault,
+			Theme:               windowsopts.Dark,
 		},
 	})
 	if err != nil {
