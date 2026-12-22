@@ -530,6 +530,10 @@ func (e *Engine) connectPhase(ctx context.Context, snap WifiSnapshot, targetSSID
 	}
 
 	linkSnap, ok := e.waitForLink(ctx, targetSSID)
+	if ctx.Err() != nil {
+		// Отмена ожидания не должна отключать текущее соединение адаптера.
+		return connectOutcome{snap: linkSnap}
+	}
 	if !ok {
 		e.addLog("warn", fmt.Sprintf("Попытка %d: таймаут 802.1X, сбрасываю", attempt))
 		_ = e.driver.Disconnect(ctx)
